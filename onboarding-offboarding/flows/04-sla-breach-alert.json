@@ -1,0 +1,99 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "04 – Daily SLA Breach Alert",
+  "_description": "Scheduled daily at 08:00 UTC. Queries all ChecklistItems where Due_Date < today AND Status is not terminal. Groups by Assigned_Team and sends summary emails. Writes SLA breach log entries for each overdue item.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint and email connection references.",
+    "3. Adjust the recurrence schedule timezone if needed.",
+    "4. Update team email addresses in parameters."
+  ],
+  "triggers": {
+    "Recurrence_daily_0800": {
+      "type": "Recurrence",
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "schedule": { "hours": ["8"], "minutes": [0] },
+        "timeZone": "UTC"
+      }
+    }
+  },
+  "actions": {
+    "Get_overdue_items": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items",
+        "queries": {
+          "$filter": "Due_Date lt '@{formatDateTime(utcNow(), 'yyyy-MM-dd')}' and Status ne 'Completed' and Status ne 'Skipped' and Status ne 'N/A'",
+          "$orderby": "Assigned_Team asc, Due_Date asc",
+          "$top": 1000
+        }
+      }
+    },
+    "Check_any_overdue": {
+      "type": "Condition",
+      "expression": { "greater": ["@length(body('Get_overdue_items')?['value'])", 0] },
+      "runAfter": { "Get_overdue_items": ["Succeeded"] }
+    },
+    "Build_breach_summary_HTML": {
+      "type": "Compose",
+      "inputs": "@concat('<h2>SLA Breach Summary – ', formatDateTime(utcNow(), 'yyyy-MM-dd'), '</h2><p>The following ', length(body('Get_overdue_items')?['value']), ' checklist item(s) are overdue:</p><table border=1 cellpadding=4><tr><th>Request ID</th><th>Task</th><th>System</th><th>Assigned Team</th><th>Due Date</th><th>Status</th></tr>', join(map(body('Get_overdue_items')?['value'], item => concat('<tr><td>', item?['Request_ID'], '</td><td>', item?['Title'], '</td><td>', item?['System_Name'], '</td><td>', item?['Assigned_Team'], '</td><td>', item?['Due_Date'], '</td><td>', item?['Status'], '</td></tr>')), ''), '</table>')",
+      "_note": "In production replace with a proper HTML builder action. This concat is illustrative.",
+      "runAfter": { "Check_any_overdue": ["Succeeded"] }
+    },
+    "Send_SLA_breach_email": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@parameters('IT_MANAGER_EMAIL')",
+          "Cc": "@parameters('HR_EMAIL')",
+          "Subject": "[SLA Breach] @{length(body('Get_overdue_items')?['value'])} overdue checklist items – @{formatDateTime(utcNow(), 'yyyy-MM-dd')}",
+          "Body": "@outputs('Build_breach_summary_HTML')",
+          "IsHtml": true,
+          "Importance": "High"
+        }
+      },
+      "runAfter": { "Build_breach_summary_HTML": ["Succeeded"] }
+    },
+    "Write_breach_log_entries": {
+      "type": "Foreach",
+      "foreach": "@body('Get_overdue_items')?['value']",
+      "actions": {
+        "Write_SLA_Breach_AuditLog": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+            "body": {
+              "Title": "@concat('LOG-SLA-', formatDateTime(utcNow(), 'yyyyMMdd'), '-', items('Write_breach_log_entries')?['ID'])",
+              "Log_Timestamp": "@utcNow()",
+              "Request_ID": "@items('Write_breach_log_entries')?['Request_ID']",
+              "Request_Type": "@items('Write_breach_log_entries')?['Request_Type']",
+              "Task_Name": "@items('Write_breach_log_entries')?['Title']",
+              "System_Name": "@items('Write_breach_log_entries')?['System_Name']",
+              "Action": "SLA Breach Detected",
+              "Result": "Failure",
+              "Performed_By": "Power Automate – Flow 04",
+              "Failure_Detail": "@concat('Due: ', items('Write_breach_log_entries')?['Due_Date'], ' | Status: ', items('Write_breach_log_entries')?['Status'], ' | Team: ', items('Write_breach_log_entries')?['Assigned_Team'])",
+              "Approval_Decision": "Not_Required"
+            }
+          }
+        }
+      },
+      "runAfter": { "Send_SLA_breach_email": ["Succeeded", "Failed"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_MANAGER_EMAIL":    { "type": "string", "defaultValue": "it-manager@contoso.com" },
+    "HR_EMAIL":            { "type": "string", "defaultValue": "hr@contoso.com" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

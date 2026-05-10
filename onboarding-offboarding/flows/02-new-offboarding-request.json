@@ -1,0 +1,145 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "02 – New Offboarding Request → Generate Checklist",
+  "_description": "Triggered when a new item is created in OffboardingRequests. For involuntary/immediate cases, sets Immediate phase tasks due TODAY and alerts Security immediately. Generates all checklist items with correct phase and due dates. No approval gate on offboarding — access removal is unconditional.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint and email connection references.",
+    "3. Update SECURITY_EMAIL and IT_MANAGER_EMAIL parameters.",
+    "4. Set SHAREPOINT_SITE_URL to your IT-Ops site."
+  ],
+  "triggers": {
+    "When_OffboardingRequest_created": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OffboardingRequests'))}/onnewitems"
+      }
+    }
+  },
+  "actions": {
+    "Is_immediate_revoke": {
+      "type": "Condition",
+      "expression": {
+        "or": [
+          { "equals": ["@triggerBody()?['Immediate_Revoke']", true] },
+          { "equals": ["@triggerBody()?['Termination_Type']", "Involuntary"] }
+        ]
+      }
+    },
+    "Send_immediate_security_alert": {
+      "type": "ApiConnection",
+      "runAfter": {},
+      "_runWhen": "Is_immediate_revoke = true",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@parameters('SECURITY_EMAIL')",
+          "Cc": "@parameters('IT_MANAGER_EMAIL')",
+          "Subject": "🔴 IMMEDIATE REVOKE REQUIRED: @{triggerBody()?['Employee_Name']}",
+          "Body": "<h2 style='color:red'>IMMEDIATE ACCESS REVOCATION REQUIRED</h2><p><b>Employee:</b> @{triggerBody()?['Employee_Name']}<br/><b>Employee ID:</b> @{triggerBody()?['Employee_ID']}<br/><b>Termination Type:</b> @{triggerBody()?['Termination_Type']}<br/><b>Last Working Day:</b> @{triggerBody()?['Last_Working_Day']}<br/><b>Access Level:</b> @{triggerBody()?['Access_Level']}</p><p>Action required NOW: Revoke VPN, disable privileged accounts, remove SIEM access. Do not wait for last working day.</p>",
+          "IsHtml": true,
+          "Importance": "High"
+        }
+      }
+    },
+    "Get_offboard_templates": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistTemplates'))}/items",
+        "queries": {
+          "$filter": "Process_Type eq 'Offboard' and substringof('@{triggerBody()?['Access_Level']}', User_Type)",
+          "$orderby": "Sequence asc",
+          "$top": 500
+        }
+      },
+      "runAfter": { "Is_immediate_revoke": ["Succeeded"] }
+    },
+    "For_each_offboard_template": {
+      "type": "Foreach",
+      "foreach": "@body('Get_offboard_templates')?['value']",
+      "actions": {
+        "Calculate_offboard_due_date": {
+          "type": "Compose",
+          "inputs": "@if(and(equals(items('For_each_offboard_template')?['Phase'], 'Immediate'), or(equals(triggerBody()?['Immediate_Revoke'], true), equals(triggerBody()?['Termination_Type'], 'Involuntary'))), utcNow(), addDays(triggerBody()?['Last_Working_Day'], int(items('For_each_offboard_template')?['SLA_Days'])))"
+        },
+        "Create_offboard_checklist_item": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items",
+            "body": {
+              "Title": "@items('For_each_offboard_template')?['Title']",
+              "Request_ID": "@triggerBody()?['Title']",
+              "Request_Type": "Offboard",
+              "Template_Item_ID": "@items('For_each_offboard_template')?['ID']",
+              "Phase": "@items('For_each_offboard_template')?['Phase']",
+              "Category": "@items('For_each_offboard_template')?['Category']",
+              "System_Name": "@items('For_each_offboard_template')?['System_Name']",
+              "Assigned_Team": "@items('For_each_offboard_template')?['Assigned_Team']",
+              "Due_Date": "@outputs('Calculate_offboard_due_date')",
+              "Approval_Status": "Not_Required",
+              "_note": "Offboarding never requires approval — access removal is unconditional.",
+              "Status": "Pending",
+              "Requires_Approval": false
+            }
+          },
+          "runAfter": { "Calculate_offboard_due_date": ["Succeeded"] }
+        }
+      },
+      "runAfter": { "Get_offboard_templates": ["Succeeded"] }
+    },
+    "Notify_IT_Helpdesk_offboard": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@parameters('IT_HELPDESK_EMAIL')",
+          "Cc": "@parameters('HR_EMAIL')",
+          "Subject": "[Offboarding] @{triggerBody()?['Employee_Name']} – Last Day: @{triggerBody()?['Last_Working_Day']}",
+          "Body": "<h2>Offboarding Request Created</h2><p><b>Employee:</b> @{triggerBody()?['Employee_Name']}<br/><b>ID:</b> @{triggerBody()?['Employee_ID']}<br/><b>Last Working Day:</b> @{triggerBody()?['Last_Working_Day']}<br/><b>Termination Type:</b> @{triggerBody()?['Termination_Type']}<br/><b>Access Level:</b> @{triggerBody()?['Access_Level']}<br/><b>Immediate Revoke:</b> @{triggerBody()?['Immediate_Revoke']}</p><p>Please log in to SharePoint to view assigned offboarding tasks.</p>",
+          "IsHtml": true
+        }
+      },
+      "runAfter": { "For_each_offboard_template": ["Succeeded"] }
+    },
+    "Write_Offboard_AuditLog": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "post",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+        "body": {
+          "Title": "@concat('LOG-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Employee_ID'])",
+          "Log_Timestamp": "@utcNow()",
+          "Request_ID": "@triggerBody()?['Title']",
+          "Request_Type": "Offboard",
+          "Employee_Name": "@triggerBody()?['Employee_Name']",
+          "Employee_ID": "@triggerBody()?['Employee_ID']",
+          "Task_Name": "Offboarding Initiated",
+          "Action": "Offboarding Initiated – Checklist Generated",
+          "Result": "Success",
+          "Performed_By": "Power Automate – Flow 02",
+          "Approval_Decision": "Not_Required"
+        }
+      },
+      "runAfter": { "Notify_IT_Helpdesk_offboard": ["Succeeded", "Failed"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_HELPDESK_EMAIL":   { "type": "string", "defaultValue": "it-helpdesk@contoso.com" },
+    "IT_MANAGER_EMAIL":    { "type": "string", "defaultValue": "it-manager@contoso.com" },
+    "SECURITY_EMAIL":      { "type": "string", "defaultValue": "security@contoso.com" },
+    "HR_EMAIL":            { "type": "string", "defaultValue": "hr@contoso.com" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

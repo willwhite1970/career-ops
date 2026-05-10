@@ -1,0 +1,130 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "01 – New Onboarding Request → Generate Checklist",
+  "_description": "Triggered when a new item is created in OnboardingRequests. Queries ChecklistTemplates filtered by User_Type and Process_Type=Onboard, creates a ChecklistItem for each template, sets Approval_Status for items requiring approval, notifies assigned teams, and writes an ImmutableAuditLog entry.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint connection reference and SHAREPOINT_SITE_URL parameter.",
+    "3. Update Teams/Email connector references for notifications.",
+    "4. Ensure service principal has Contribute on ChecklistItems and Add on ImmutableAuditLog."
+  ],
+  "triggers": {
+    "When_OnboardingRequest_created": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OnboardingRequests'))}/onnewitems"
+      }
+    }
+  },
+  "actions": {
+    "Get_checklist_templates": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistTemplates'))}/items",
+        "queries": {
+          "$filter": "Process_Type eq 'Onboard' and substringof('@{triggerBody()?['Access_Level']}', User_Type)",
+          "$orderby": "Sequence asc",
+          "$top": 500
+        }
+      }
+    },
+    "For_each_template": {
+      "type": "Foreach",
+      "foreach": "@body('Get_checklist_templates')?['value']",
+      "actions": {
+        "Calculate_due_date": {
+          "type": "Compose",
+          "inputs": "@addDays(triggerBody()?['Start_Date'], int(items('For_each_template')?['SLA_Days']))"
+        },
+        "Set_approval_status": {
+          "type": "Compose",
+          "inputs": "@if(equals(items('For_each_template')?['Requires_Approval'], true), 'Pending_Approval', 'Not_Required')"
+        },
+        "Set_item_status": {
+          "type": "Compose",
+          "inputs": "@if(equals(items('For_each_template')?['Requires_Approval'], true), 'Pending_Approval', 'Pending')"
+        },
+        "Create_checklist_item": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items",
+            "body": {
+              "Title": "@items('For_each_template')?['Title']",
+              "Request_ID": "@triggerBody()?['Title']",
+              "Request_Type": "Onboard",
+              "Template_Item_ID": "@items('For_each_template')?['ID']",
+              "Phase": "@items('For_each_template')?['Phase']",
+              "Category": "@items('For_each_template')?['Category']",
+              "System_Name": "@items('For_each_template')?['System_Name']",
+              "Assigned_Team": "@items('For_each_template')?['Assigned_Team']",
+              "Due_Date": "@outputs('Calculate_due_date')",
+              "Approval_Status": "@outputs('Set_approval_status')",
+              "Status": "@outputs('Set_item_status')",
+              "Requires_Approval": "@items('For_each_template')?['Requires_Approval']",
+              "Approval_Roles": "@join(items('For_each_template')?['Approval_Roles'], ',')"
+            }
+          },
+          "runAfter": {
+            "Calculate_due_date": ["Succeeded"],
+            "Set_approval_status": ["Succeeded"],
+            "Set_item_status": ["Succeeded"]
+          }
+        }
+      },
+      "runAfter": { "Get_checklist_templates": ["Succeeded"] }
+    },
+    "Count_items_created": {
+      "type": "Compose",
+      "inputs": "@length(body('Get_checklist_templates')?['value'])",
+      "runAfter": { "For_each_template": ["Succeeded"] }
+    },
+    "Notify_IT_Helpdesk": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@parameters('IT_HELPDESK_EMAIL')",
+          "Subject": "[Onboarding] New request: @{triggerBody()?['Employee_Name']} – @{triggerBody()?['Access_Level']}",
+          "Body": "<h2>New Onboarding Request</h2><p><b>Employee:</b> @{triggerBody()?['Employee_Name']}<br/><b>Employee ID:</b> @{triggerBody()?['Employee_ID']}<br/><b>Department:</b> @{triggerBody()?['Department']}<br/><b>Employment Type:</b> @{triggerBody()?['Employment_Type']}<br/><b>Access Level:</b> @{triggerBody()?['Access_Level']}<br/><b>Start Date:</b> @{triggerBody()?['Start_Date']}<br/><b>Checklist Items Generated:</b> @{outputs('Count_items_created')}</p><p>Please log in to SharePoint to view and action your assigned tasks.</p>",
+          "IsHtml": true
+        }
+      },
+      "runAfter": { "Count_items_created": ["Succeeded"] }
+    },
+    "Write_AuditLog_Initiated": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "post",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+        "body": {
+          "Title": "@concat('LOG-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Employee_ID'])",
+          "Log_Timestamp": "@utcNow()",
+          "Request_ID": "@triggerBody()?['Title']",
+          "Request_Type": "Onboard",
+          "Employee_Name": "@triggerBody()?['Employee_Name']",
+          "Employee_ID": "@triggerBody()?['Employee_ID']",
+          "Task_Name": "Checklist Generated",
+          "Action": "Onboarding Initiated – Checklist Generated",
+          "Result": "Success",
+          "Performed_By": "Power Automate – Flow 01",
+          "Approval_Decision": "Not_Required"
+        }
+      },
+      "runAfter": { "Notify_IT_Helpdesk": ["Succeeded", "Failed"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL":  { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_HELPDESK_EMAIL":    { "type": "string", "defaultValue": "it-helpdesk@contoso.com" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

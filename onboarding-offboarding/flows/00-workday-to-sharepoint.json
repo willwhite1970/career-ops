@@ -1,0 +1,169 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "00 – Workday → SharePoint Request",
+  "_description": "Listens for Entra ID provisioning audit events (new user created / user deactivated) sourced from Workday Inbound Provisioning. Creates an OnboardingRequest or OffboardingRequest in SharePoint. Alternatively trigger from an Azure Event Hub or Logic App webhook receiving Workday WWS events.",
+  "_importInstructions": [
+    "1. Import this flow in Power Automate (My Flows > Import > Import Package).",
+    "2. Update all connection references: SharePoint, Microsoft Entra ID (Graph), Azure Event Hub (if used).",
+    "3. Set environment variables: SHAREPOINT_SITE_URL, ONBOARDING_LIST, OFFBOARDING_LIST.",
+    "4. Ensure the flow's service principal has 'Add' permission on both request lists.",
+    "5. Test with a Workday test hire/termination event."
+  ],
+  "triggers": {
+    "When_Entra_provisioning_event_received": {
+      "type": "ApiConnectionWebhook",
+      "inputs": {
+        "host": {
+          "connection": { "name": "@parameters('$connections')['azureeventhub']['connectionId']" }
+        },
+        "method": "post",
+        "path": "/eventhubs/@{encodeURIComponent('entra-provisioning-events')}/events/batch/head",
+        "queries": { "consumerGroupName": "$Default", "contentType": "application/json" }
+      },
+      "_note": "Alternative: use HTTP trigger + Azure Logic App webhook registered with Entra ID provisioning audit logs. Replace with SharePoint HTTP trigger if using a custom Workday integration table."
+    }
+  },
+  "actions": {
+    "Parse_event_body": {
+      "type": "ParseJson",
+      "inputs": {
+        "content": "@triggerBody()?['ContentData']",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "eventType": { "type": "string" },
+            "employeeId": { "type": "string" },
+            "displayName": { "type": "string" },
+            "department": { "type": "string" },
+            "employeeType": { "type": "string", "_note": "FTE | Agency_Contractor | Contractor" },
+            "hireDate": { "type": "string" },
+            "leaveDate": { "type": "string" },
+            "contractEndDate": { "type": "string" },
+            "managerUpn": { "type": "string" },
+            "positionId": { "type": "string" },
+            "upn": { "type": "string" }
+          }
+        }
+      }
+    },
+    "Map_employment_type": {
+      "type": "Compose",
+      "inputs": {
+        "employmentType": "@if(equals(body('Parse_event_body')?['employeeType'], 'FTE'), 'FTE', if(equals(body('Parse_event_body')?['employeeType'], 'Agency_Contractor'), 'Agency Contractor', 'Contractor'))"
+      },
+      "runAfter": { "Parse_event_body": ["Succeeded"] }
+    },
+    "Route_onboard_vs_offboard": {
+      "type": "Switch",
+      "expression": "@body('Parse_event_body')?['eventType']",
+      "cases": {
+        "UserCreated": {
+          "case": "UserCreated",
+          "actions": {
+            "Create_OnboardingRequest": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                "method": "post",
+                "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent(parameters('ONBOARDING_LIST')))}/items",
+                "body": {
+                  "Title": "@concat('ONB-', formatDateTime(utcNow(), 'yyyy'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Employee_Name": "@body('Parse_event_body')?['displayName']",
+                  "Employee_ID": "@body('Parse_event_body')?['employeeId']",
+                  "Workday_Position_ID": "@body('Parse_event_body')?['positionId']",
+                  "Department": "@body('Parse_event_body')?['department']",
+                  "Manager": { "Email": "@body('Parse_event_body')?['managerUpn']" },
+                  "Start_Date": "@body('Parse_event_body')?['hireDate']",
+                  "Employment_Type": "@outputs('Map_employment_type')?['employmentType']",
+                  "Contract_End_Date": "@body('Parse_event_body')?['contractEndDate']",
+                  "Access_Level": "Standard",
+                  "_note_access_level": "Default to Standard. IT or HR updates to IT Admin / Cybersecurity / Biz System Admin as needed before checklist generation.",
+                  "Status": "New",
+                  "Urgency": "Standard",
+                  "Source": "Workday Automated"
+                }
+              }
+            },
+            "Write_Onboard_AuditLog": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                "method": "post",
+                "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+                "body": {
+                  "Title": "@concat('LOG-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Log_Timestamp": "@utcNow()",
+                  "Request_ID": "@concat('ONB-', formatDateTime(utcNow(), 'yyyy'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Request_Type": "Onboard",
+                  "Employee_Name": "@body('Parse_event_body')?['displayName']",
+                  "Employee_ID": "@body('Parse_event_body')?['employeeId']",
+                  "Task_Name": "OnboardingRequest Created",
+                  "Action": "Onboarding Request Created from Workday Event",
+                  "Result": "Success",
+                  "Performed_By": "Power Automate – Flow 00",
+                  "Approval_Decision": "Not_Required"
+                }
+              },
+              "runAfter": { "Create_OnboardingRequest": ["Succeeded"] }
+            }
+          }
+        },
+        "UserDeactivated": {
+          "case": "UserDeactivated",
+          "actions": {
+            "Create_OffboardingRequest": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                "method": "post",
+                "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent(parameters('OFFBOARDING_LIST')))}/items",
+                "body": {
+                  "Title": "@concat('OFF-', formatDateTime(utcNow(), 'yyyy'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Employee_Name": "@body('Parse_event_body')?['displayName']",
+                  "Employee_ID": "@body('Parse_event_body')?['employeeId']",
+                  "Department": "@body('Parse_event_body')?['department']",
+                  "Last_Working_Day": "@body('Parse_event_body')?['leaveDate']",
+                  "Employment_Type": "@outputs('Map_employment_type')?['employmentType']",
+                  "Workday_Termination_Date": "@utcNow()",
+                  "Termination_Type": "Voluntary",
+                  "_note_term_type": "Default Voluntary. HR updates to correct type in SharePoint.",
+                  "Immediate_Revoke": false,
+                  "Status": "New",
+                  "Source": "Workday Automated"
+                }
+              }
+            },
+            "Write_Offboard_AuditLog": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                "method": "post",
+                "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+                "body": {
+                  "Title": "@concat('LOG-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Log_Timestamp": "@utcNow()",
+                  "Request_ID": "@concat('OFF-', formatDateTime(utcNow(), 'yyyy'), '-', body('Parse_event_body')?['employeeId'])",
+                  "Request_Type": "Offboard",
+                  "Employee_Name": "@body('Parse_event_body')?['displayName']",
+                  "Employee_ID": "@body('Parse_event_body')?['employeeId']",
+                  "Task_Name": "OffboardingRequest Created",
+                  "Action": "Offboarding Request Created from Workday Termination Event",
+                  "Result": "Success",
+                  "Performed_By": "Power Automate – Flow 00",
+                  "Approval_Decision": "Not_Required"
+                }
+              },
+              "runAfter": { "Create_OffboardingRequest": ["Succeeded"] }
+            }
+          }
+        }
+      }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "ONBOARDING_LIST":     { "type": "string", "defaultValue": "OnboardingRequests" },
+    "OFFBOARDING_LIST":    { "type": "string", "defaultValue": "OffboardingRequests" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

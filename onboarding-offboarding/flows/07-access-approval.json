@@ -1,0 +1,440 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "07 – Access Approval Routing",
+  "_description": "Triggered when a ChecklistItem is created with Approval_Status = Pending_Approval. Resolves the Manager/BU Lead from the parent request and the Application_Owner from SystemsRegistry. Sends parallel approval requests (Power Automate Approvals connector – 'Wait for all' pattern). For elevated access, also requests Security/CISO approval. Records each decision in AccessApprovals and ImmutableAuditLog. Advances the item to Pending on full approval or fails it on rejection. Escalates on SLA timeout.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint and Approvals connection references.",
+    "3. Update IT_MANAGER_EMAIL and HR_EMAIL parameters.",
+    "4. Set SHAREPOINT_SITE_URL to your IT-Ops site.",
+    "5. Approval emails are sent via the built-in Power Automate Approvals connector.",
+    "   Approvers respond from email (Approve/Reject buttons) or from the Power Automate Approvals centre.",
+    "6. IMPORTANT: This flow uses 'Wait for all approvals' with a timeout. The approval SLA is",
+    "   read from the ChecklistItem's SLA (via its template). Set an appropriate timeout on the",
+    "   'Start and wait for an approval' action (default: 5 days). After timeout, escalation fires."
+  ],
+  "triggers": {
+    "When_ChecklistItem_created_pending_approval": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/onnewitems"
+      },
+      "_triggerCondition": "Filter: Approval_Status eq 'Pending_Approval'"
+    }
+  },
+  "actions": {
+    "Filter_only_pending_approval": {
+      "type": "Condition",
+      "expression": { "equals": ["@triggerBody()?['Approval_Status']", "Pending_Approval"] }
+    },
+    "Get_parent_request": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OnboardingRequests'))}/items",
+        "queries": {
+          "$filter": "Title eq '@{triggerBody()?['Request_ID']}'",
+          "$top": 1
+        }
+      },
+      "runAfter": { "Filter_only_pending_approval": ["Succeeded"] }
+    },
+    "Resolve_manager": {
+      "type": "Compose",
+      "inputs": "@first(body('Get_parent_request')?['value'])?['Manager']?['Email']",
+      "runAfter": { "Get_parent_request": ["Succeeded"] }
+    },
+    "Get_system_registry_entry": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('SystemsRegistry'))}/items",
+        "queries": {
+          "$filter": "Title eq '@{triggerBody()?['System_Name']}'",
+          "$top": 1
+        }
+      },
+      "runAfter": { "Filter_only_pending_approval": ["Succeeded"] }
+    },
+    "Resolve_app_owner": {
+      "type": "Compose",
+      "inputs": "@if(empty(first(body('Get_system_registry_entry')?['value'])?['Application_Owner']?['Email']), '', first(body('Get_system_registry_entry')?['value'])?['Application_Owner']?['Email'])",
+      "runAfter": { "Get_system_registry_entry": ["Succeeded"] }
+    },
+    "Alert_if_no_app_owner": {
+      "type": "Condition",
+      "expression": { "equals": ["@outputs('Resolve_app_owner')", ""] },
+      "actions": {
+        "Send_missing_owner_alert": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+            "method": "post",
+            "path": "/v2/Mail",
+            "body": {
+              "To": "@parameters('IT_MANAGER_EMAIL')",
+              "Subject": "[Action Required] No Application Owner set for: @{triggerBody()?['System_Name']}",
+              "Body": "<p>Checklist item <b>@{triggerBody()?['Title']}</b> for <b>@{first(body('Get_parent_request')?['value'])?['Employee_Name']}</b> requires approval for system <b>@{triggerBody()?['System_Name']}</b>, but no Application Owner is set in the SystemsRegistry.</p><p>Please populate the Application_Owner field for this system in SystemsRegistry, then re-trigger the approval by setting the item's Approval_Status back to Pending_Approval.</p>",
+              "IsHtml": true,
+              "Importance": "High"
+            }
+          }
+        },
+        "Terminate_missing_owner": {
+          "type": "Terminate",
+          "inputs": {
+            "runStatus": "Cancelled",
+            "runError": { "message": "No Application Owner set in SystemsRegistry for system: @{triggerBody()?['System_Name']}. IT Manager alerted." }
+          },
+          "runAfter": { "Send_missing_owner_alert": ["Succeeded"] }
+        }
+      },
+      "runAfter": {
+        "Resolve_manager": ["Succeeded"],
+        "Resolve_app_owner": ["Succeeded"]
+      }
+    },
+    "Determine_requires_security_approval": {
+      "type": "Compose",
+      "inputs": "@or(contains(triggerBody()?['Approval_Roles'], 'Security'), contains(triggerBody()?['Approval_Roles'], 'CISO'))",
+      "runAfter": { "Alert_if_no_app_owner": ["Skipped"] }
+    },
+    "Build_approval_message": {
+      "type": "Compose",
+      "inputs": "Please review and approve the following access request:\n\nEmployee: @{first(body('Get_parent_request')?['value'])?['Employee_Name']}\nEmployee ID: @{first(body('Get_parent_request')?['value'])?['Employee_ID']}\nDepartment: @{first(body('Get_parent_request')?['value'])?['Department']}\nStart Date: @{first(body('Get_parent_request')?['value'])?['Start_Date']}\nEmployment Type: @{first(body('Get_parent_request')?['value'])?['Employment_Type']}\nAccess Level: @{first(body('Get_parent_request')?['value'])?['Access_Level']}\n\nSystem: @{triggerBody()?['System_Name']}\nTask: @{triggerBody()?['Title']}\nCategory: @{triggerBody()?['Category']}\n\nPlease Approve or Reject. If rejecting, provide a reason in the comments field.",
+      "runAfter": { "Determine_requires_security_approval": ["Succeeded"] }
+    },
+    "Send_parallel_approvals": {
+      "type": "Scope",
+      "actions": {
+        "Approval_Manager_BU_Lead": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['approvals']['connectionId']" } },
+            "operationId": "StartAndWaitForAnApproval",
+            "parameters": {
+              "approvalType": "Approve/Reject - First to respond",
+              "ApprovalName": "@concat('APPR-MGR-', triggerBody()?['Request_ID'], '-', triggerBody()?['System_Name'])",
+              "AssignedTo": "@outputs('Resolve_manager')",
+              "Details": "@outputs('Build_approval_message')",
+              "ItemLink": "@concat(parameters('SHAREPOINT_SITE_URL'), '/Lists/ChecklistItems/DispForm.aspx?ID=', triggerBody()?['ID'])",
+              "ItemLinkDescription": "View Checklist Item",
+              "RequestDate": "@utcNow()",
+              "Timeout": "P5D"
+            }
+          }
+        },
+        "Approval_Application_Owner": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['approvals']['connectionId']" } },
+            "operationId": "StartAndWaitForAnApproval",
+            "parameters": {
+              "approvalType": "Approve/Reject - First to respond",
+              "ApprovalName": "@concat('APPR-APPOWN-', triggerBody()?['Request_ID'], '-', triggerBody()?['System_Name'])",
+              "AssignedTo": "@outputs('Resolve_app_owner')",
+              "Details": "@outputs('Build_approval_message')",
+              "ItemLink": "@concat(parameters('SHAREPOINT_SITE_URL'), '/Lists/ChecklistItems/DispForm.aspx?ID=', triggerBody()?['ID'])",
+              "ItemLinkDescription": "View Checklist Item",
+              "RequestDate": "@utcNow()",
+              "Timeout": "P5D"
+            }
+          }
+        }
+      },
+      "runAfter": { "Build_approval_message": ["Succeeded"] }
+    },
+    "Send_security_approval_if_required": {
+      "type": "Condition",
+      "expression": { "equals": ["@outputs('Determine_requires_security_approval')", true] },
+      "actions": {
+        "Approval_Security_CISO": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['approvals']['connectionId']" } },
+            "operationId": "StartAndWaitForAnApproval",
+            "parameters": {
+              "approvalType": "Approve/Reject - First to respond",
+              "ApprovalName": "@concat('APPR-SEC-', triggerBody()?['Request_ID'], '-', triggerBody()?['System_Name'])",
+              "AssignedTo": "@parameters('SECURITY_APPROVER_EMAIL')",
+              "Details": "@outputs('Build_approval_message')",
+              "ItemLink": "@concat(parameters('SHAREPOINT_SITE_URL'), '/Lists/ChecklistItems/DispForm.aspx?ID=', triggerBody()?['ID'])",
+              "ItemLinkDescription": "View Checklist Item",
+              "RequestDate": "@utcNow()",
+              "Timeout": "P5D"
+            }
+          }
+        }
+      },
+      "runAfter": { "Send_parallel_approvals": ["Succeeded", "TimedOut"] }
+    },
+    "Evaluate_all_decisions": {
+      "type": "Compose",
+      "inputs": {
+        "managerResponse": "@body('Approval_Manager_BU_Lead')?['outcome']",
+        "appOwnerResponse": "@body('Approval_Application_Owner')?['outcome']",
+        "securityResponse": "@if(outputs('Determine_requires_security_approval'), body('Approval_Security_CISO')?['outcome'], 'Approve')",
+        "managerApprover": "@body('Approval_Manager_BU_Lead')?['responses']?[0]?['responder']?['email']",
+        "appOwnerApprover": "@body('Approval_Application_Owner')?['responses']?[0]?['responder']?['email']",
+        "managerReason": "@body('Approval_Manager_BU_Lead')?['responses']?[0]?['comments']",
+        "appOwnerReason": "@body('Approval_Application_Owner')?['responses']?[0]?['comments']"
+      },
+      "runAfter": { "Send_security_approval_if_required": ["Succeeded", "Skipped"] }
+    },
+    "All_approved": {
+      "type": "Condition",
+      "expression": {
+        "and": [
+          { "equals": ["@outputs('Evaluate_all_decisions')?['managerResponse']", "Approve"] },
+          { "equals": ["@outputs('Evaluate_all_decisions')?['appOwnerResponse']", "Approve"] },
+          { "equals": ["@outputs('Evaluate_all_decisions')?['securityResponse']", "Approve"] }
+        ]
+      },
+      "runAfter": { "Evaluate_all_decisions": ["Succeeded"] },
+      "actions": {
+        "Update_item_approved": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "patch",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items/@{triggerBody()?['ID']}",
+            "body": {
+              "Approval_Status": "Approved",
+              "Status": "Pending",
+              "Manager_Approved_Date": "@utcNow()",
+              "App_Owner_Approved_Date": "@utcNow()"
+            }
+          }
+        },
+        "Write_AccessApproval_Manager": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('AccessApprovals'))}/items",
+            "body": {
+              "Title": "@concat('APPR-', triggerBody()?['Request_ID'], '-', replace(triggerBody()?['System_Name'], ' ', ''), '-MGR')",
+              "Checklist_Item_ID": "@triggerBody()?['ID']",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Access_Level_Requested": "@first(body('Get_parent_request')?['value'])?['Access_Level']",
+              "Approver_Role": "Manager",
+              "Decision": "Approved",
+              "Decision_Date": "@utcNow()",
+              "Decision_Reason": "@outputs('Evaluate_all_decisions')?['managerReason']"
+            }
+          },
+          "runAfter": { "Update_item_approved": ["Succeeded"] }
+        },
+        "Write_AccessApproval_AppOwner": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('AccessApprovals'))}/items",
+            "body": {
+              "Title": "@concat('APPR-', triggerBody()?['Request_ID'], '-', replace(triggerBody()?['System_Name'], ' ', ''), '-APPOWN')",
+              "Checklist_Item_ID": "@triggerBody()?['ID']",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Access_Level_Requested": "@first(body('Get_parent_request')?['value'])?['Access_Level']",
+              "Approver_Role": "Application_Owner",
+              "Decision": "Approved",
+              "Decision_Date": "@utcNow()",
+              "Decision_Reason": "@outputs('Evaluate_all_decisions')?['appOwnerReason']"
+            }
+          },
+          "runAfter": { "Update_item_approved": ["Succeeded"] }
+        },
+        "Write_AuditLog_Approved": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+            "body": {
+              "Title": "@concat('LOG-APPR-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Request_ID'])",
+              "Log_Timestamp": "@utcNow()",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Request_Type": "@triggerBody()?['Request_Type']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "Employee_ID": "@first(body('Get_parent_request')?['value'])?['Employee_ID']",
+              "Task_Name": "@triggerBody()?['Title']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Action": "Access Approved",
+              "Result": "Success",
+              "Performed_By": "Power Automate – Flow 07",
+              "Approver": "@outputs('Evaluate_all_decisions')?['managerApprover']",
+              "App_Owner_Approver": "@outputs('Evaluate_all_decisions')?['appOwnerApprover']",
+              "Approval_Decision": "Approved",
+              "Approval_Date": "@utcNow()"
+            }
+          },
+          "runAfter": {
+            "Write_AccessApproval_Manager": ["Succeeded"],
+            "Write_AccessApproval_AppOwner": ["Succeeded"]
+          }
+        },
+        "Notify_assigned_team_to_provision": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+            "method": "post",
+            "path": "/v2/Mail",
+            "body": {
+              "To": "@parameters('IT_HELPDESK_EMAIL')",
+              "Subject": "[Approved – Action Required] @{triggerBody()?['Title']} for @{first(body('Get_parent_request')?['value'])?['Employee_Name']}",
+              "Body": "<h2>Access Approved – Please Provision</h2><p><b>Task:</b> @{triggerBody()?['Title']}<br/><b>System:</b> @{triggerBody()?['System_Name']}<br/><b>Employee:</b> @{first(body('Get_parent_request')?['value'])?['Employee_Name']}<br/><b>Approved by:</b> @{outputs('Evaluate_all_decisions')?['managerApprover']} (Manager) and @{outputs('Evaluate_all_decisions')?['appOwnerApprover']} (App Owner)</p><p>This access request has been fully approved. Please provision the access and mark the checklist item as Completed.</p>",
+              "IsHtml": true
+            }
+          },
+          "runAfter": { "Write_AuditLog_Approved": ["Succeeded"] }
+        }
+      },
+      "elseActions": {
+        "Update_item_rejected": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "patch",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items/@{triggerBody()?['ID']}",
+            "body": {
+              "Approval_Status": "Rejected",
+              "Status": "Failed",
+              "Failure_Reason": "@concat('Approval rejected. Manager: ', outputs('Evaluate_all_decisions')?['managerResponse'], ' (', outputs('Evaluate_all_decisions')?['managerReason'], ') | App Owner: ', outputs('Evaluate_all_decisions')?['appOwnerResponse'], ' (', outputs('Evaluate_all_decisions')?['appOwnerReason'], ')')"
+            }
+          }
+        },
+        "Write_AccessApproval_Rejection": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('AccessApprovals'))}/items",
+            "body": {
+              "Title": "@concat('APPR-', triggerBody()?['Request_ID'], '-', replace(triggerBody()?['System_Name'], ' ', ''), '-REJ')",
+              "Checklist_Item_ID": "@triggerBody()?['ID']",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Access_Level_Requested": "@first(body('Get_parent_request')?['value'])?['Access_Level']",
+              "Approver_Role": "@if(equals(outputs('Evaluate_all_decisions')?['managerResponse'], 'Reject'), 'Manager', 'Application_Owner')",
+              "Decision": "Rejected",
+              "Decision_Date": "@utcNow()",
+              "Decision_Reason": "@if(equals(outputs('Evaluate_all_decisions')?['managerResponse'], 'Reject'), outputs('Evaluate_all_decisions')?['managerReason'], outputs('Evaluate_all_decisions')?['appOwnerReason'])"
+            }
+          },
+          "runAfter": { "Update_item_rejected": ["Succeeded"] }
+        },
+        "Write_AuditLog_Rejected": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+            "body": {
+              "Title": "@concat('LOG-REJ-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Request_ID'])",
+              "Log_Timestamp": "@utcNow()",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Request_Type": "@triggerBody()?['Request_Type']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "Employee_ID": "@first(body('Get_parent_request')?['value'])?['Employee_ID']",
+              "Task_Name": "@triggerBody()?['Title']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Action": "Access Rejected",
+              "Result": "Failure",
+              "Performed_By": "Power Automate – Flow 07",
+              "Approver": "@outputs('Evaluate_all_decisions')?['managerApprover']",
+              "App_Owner_Approver": "@outputs('Evaluate_all_decisions')?['appOwnerApprover']",
+              "Approval_Decision": "Rejected",
+              "Approval_Date": "@utcNow()",
+              "Failure_Detail": "@concat('Manager: ', outputs('Evaluate_all_decisions')?['managerResponse'], ' – ', outputs('Evaluate_all_decisions')?['managerReason'], ' | App Owner: ', outputs('Evaluate_all_decisions')?['appOwnerResponse'], ' – ', outputs('Evaluate_all_decisions')?['appOwnerReason'])"
+            }
+          },
+          "runAfter": { "Write_AccessApproval_Rejection": ["Succeeded"] }
+        },
+        "Notify_IT_Manager_rejection": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+            "method": "post",
+            "path": "/v2/Mail",
+            "body": {
+              "To": "@parameters('IT_MANAGER_EMAIL')",
+              "Cc": "@parameters('HR_EMAIL')",
+              "Subject": "[Rejected] Access request rejected: @{triggerBody()?['System_Name']} for @{first(body('Get_parent_request')?['value'])?['Employee_Name']}",
+              "Body": "<h2 style='color:red'>Access Request Rejected</h2><p><b>Employee:</b> @{first(body('Get_parent_request')?['value'])?['Employee_Name']}<br/><b>System:</b> @{triggerBody()?['System_Name']}<br/><b>Task:</b> @{triggerBody()?['Title']}</p><p><b>Manager decision:</b> @{outputs('Evaluate_all_decisions')?['managerResponse']} – @{outputs('Evaluate_all_decisions')?['managerReason']}<br/><b>App Owner decision:</b> @{outputs('Evaluate_all_decisions')?['appOwnerResponse']} – @{outputs('Evaluate_all_decisions')?['appOwnerReason']}</p><p>The checklist item has been marked as Failed. Please review in SharePoint.</p>",
+              "IsHtml": true,
+              "Importance": "High"
+            }
+          },
+          "runAfter": { "Write_AuditLog_Rejected": ["Succeeded"] }
+        }
+      }
+    },
+    "Handle_approval_timeout": {
+      "type": "Condition",
+      "expression": {
+        "or": [
+          { "equals": ["@body('Approval_Manager_BU_Lead')?['outcome']", "Timeout"] },
+          { "equals": ["@body('Approval_Application_Owner')?['outcome']", "Timeout"] }
+        ]
+      },
+      "_note": "This block fires when the 'Send_parallel_approvals' scope times out. In practice, configure via the timeout on the approval actions and a 'run after timeout' path.",
+      "runAfter": { "All_approved": ["Succeeded"] },
+      "actions": {
+        "Write_SLA_Breach_Approval_AuditLog": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+            "method": "post",
+            "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+            "body": {
+              "Title": "@concat('LOG-APPRSLABREACH-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Request_ID'])",
+              "Log_Timestamp": "@utcNow()",
+              "Request_ID": "@triggerBody()?['Request_ID']",
+              "Employee_Name": "@first(body('Get_parent_request')?['value'])?['Employee_Name']",
+              "Task_Name": "@triggerBody()?['Title']",
+              "System_Name": "@triggerBody()?['System_Name']",
+              "Action": "Approval SLA Breach",
+              "Result": "Failure",
+              "Performed_By": "Power Automate – Flow 07",
+              "Approval_Decision": "Not_Required",
+              "Failure_Detail": "Approval request timed out. Manager responded: @{body('Approval_Manager_BU_Lead')?['outcome']} | App Owner responded: @{body('Approval_Application_Owner')?['outcome']}"
+            }
+          }
+        },
+        "Send_escalation_email": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+            "method": "post",
+            "path": "/v2/Mail",
+            "body": {
+              "To": "@parameters('IT_MANAGER_EMAIL')",
+              "Subject": "⚠️ [Escalation] Approval SLA breach: @{triggerBody()?['System_Name']} for @{first(body('Get_parent_request')?['value'])?['Employee_Name']}",
+              "Body": "<h2 style='color:orange'>Approval SLA Breach – Escalation Required</h2><p>An access approval request has exceeded the SLA window and received no decision.</p><p><b>Employee:</b> @{first(body('Get_parent_request')?['value'])?['Employee_Name']}<br/><b>System:</b> @{triggerBody()?['System_Name']}<br/><b>Task:</b> @{triggerBody()?['Title']}</p><p><b>Manager status:</b> @{body('Approval_Manager_BU_Lead')?['outcome']}<br/><b>App Owner status:</b> @{body('Approval_Application_Owner')?['outcome']}</p><p>Please ensure the approvers respond, or manually resolve this item in SharePoint.</p>",
+              "IsHtml": true,
+              "Importance": "High"
+            }
+          },
+          "runAfter": { "Write_SLA_Breach_Approval_AuditLog": ["Succeeded"] }
+        }
+      }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL":        { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_MANAGER_EMAIL":           { "type": "string", "defaultValue": "it-manager@contoso.com" },
+    "IT_HELPDESK_EMAIL":          { "type": "string", "defaultValue": "it-helpdesk@contoso.com" },
+    "HR_EMAIL":                   { "type": "string", "defaultValue": "hr@contoso.com" },
+    "SECURITY_APPROVER_EMAIL":    { "type": "string", "defaultValue": "ciso@contoso.com", "_note": "Used for Elevated Access and Security tooling approvals. Can be a group mailbox." },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

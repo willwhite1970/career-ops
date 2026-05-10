@@ -1,0 +1,70 @@
+Title,Department,Admin_Team,Application_Owner,Application_Owner_Backup,Standard_Users_Get_Access,Notes
+Active Directory,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,TRUE,Core identity system. All accounts managed here. Workday-synced via Entra provisioning connector.
+Entra ID,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,TRUE,Cloud identity system. All accounts synced from AD. Lifecycle Workflows configured here.
+Halo ITSM (User),All,IT Helpdesk,PLACEHOLDER - IT Helpdesk Manager,PLACEHOLDER - IT Helpdesk Deputy,TRUE,End-user ticketing account. All FTE and Agency Contractors receive access. Contractors receive access if SOW requires IT support.
+Halo ITSM (Agent),IT / All Support,IT Admin,PLACEHOLDER - IT Helpdesk Manager,PLACEHOLDER - IT Helpdesk Deputy,FALSE,Agent/operator account for helpdesk staff and biz system admins who handle tickets.
+Landing Pad Intranet,All,IT Helpdesk,PLACEHOLDER - Intranet Owner,PLACEHOLDER - Intranet Owner Backup,TRUE,Company intranet. M365 SSO. All employees receive access.
+Smartsheet,All,IT Helpdesk,PLACEHOLDER - Smartsheet Admin,PLACEHOLDER - Smartsheet Admin Backup,TRUE,Project and collaboration platform. All FTE and Agency Contractors. Contractors by SOW.
+M365 Power BI Pro,All,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,License add-on. Assigned per department need with manager + app owner approval.
+M365 Copilot Premium,All,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Copilot M365 license. Assigned per policy. Requires approval.
+Anthropic Claude Enterprise,All,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Enterprise AI tool. Assigned per role/policy. Requires approval.
+Fact24 EMS,All,IT / Safety,PLACEHOLDER - Safety Manager,PLACEHOLDER - Safety Manager Backup,TRUE,Emergency management and mass notification system. All employees receive access.
+AIMS,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Flight scheduling system. Flight Ops staff only.
+OFPS,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Flight planning system. Flight Ops staff only.
+iSAR,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Search and rescue operations system. Flight Ops staff only.
+Pelesys,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops Training Manager,PLACEHOLDER - Flight Ops Training Deputy,FALSE,Training management system for Flight Ops. Training staff only.
+Jeppesen Foreflight,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,EFB navigation app for pilots and flight crew.
+Logipad,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Digital operations platform for Flight Ops.
+APS Lumina FDM,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Safety Manager,PLACEHOLDER - Flight Safety Deputy,FALSE,Flight Data Monitoring platform. FDM analysts and flight safety staff only.
+Helideck Info,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Helideck database. Flight Ops staff.
+Skytrac,Flight Ops,Flight Ops IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - Flight Ops IT Deputy,FALSE,Aircraft tracking system. Flight Ops staff.
+Workspace One (Airwatch) EFB Mgmt,Flight Ops,Flight Ops IT / IT,PLACEHOLDER - Flight Ops IT Manager,PLACEHOLDER - IT Admin Manager,FALSE,MDM for EFB devices. EFB admins only. Shared admin responsibility with IT.
+Intune EFB Management,Flight Ops,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Intune MDM policy for EFB devices. IT Admin with Flight Ops context.
+Azure Virtual Desktop – Flight Ops,Flight Ops,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,AVD pool for Flight Ops staff. Managed by IT Admin with Flight Ops team.
+AMOS,Maintenance,Maintenance IT,PLACEHOLDER - Maintenance IT Manager,PLACEHOLDER - Maintenance IT Deputy,FALSE,MRO (Maintenance Repair Overhaul) system. AMEs and maintenance staff.
+AirVault,Maintenance,Maintenance IT,PLACEHOLDER - Maintenance IT Manager,PLACEHOLDER - Maintenance IT Deputy,FALSE,Document management for maintenance. Maintenance staff.
+Tech Manuals – Airbus,Maintenance,Maintenance IT,PLACEHOLDER - Airbus Fleet Manager,PLACEHOLDER - Maintenance IT Manager,FALSE,Airbus technical manuals. Airbus-rated AMEs only.
+Tech Manuals – Sikorsky,Maintenance,Maintenance IT,PLACEHOLDER - Sikorsky Fleet Manager,PLACEHOLDER - Maintenance IT Manager,FALSE,Sikorsky technical manuals. Sikorsky-rated AMEs only.
+Tech Manuals – Bell,Maintenance,Maintenance IT,PLACEHOLDER - Bell Fleet Manager,PLACEHOLDER - Maintenance IT Manager,FALSE,Bell technical manuals. Bell-rated AMEs only.
+HUMS,Maintenance,Maintenance IT,PLACEHOLDER - HUMS Programme Manager,PLACEHOLDER - Maintenance IT Manager,FALSE,Health and Usage Monitoring System. HUMS analysts only.
+Learning Hub,Maintenance,Maintenance IT / HR,PLACEHOLDER - L&D Manager,PLACEHOLDER - Maintenance IT Manager,FALSE,LMS for maintenance staff. Shared between Maintenance IT and HR/L&D.
+Azure Virtual Desktop – Maintenance,Maintenance,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,AVD pool for Maintenance staff.
+M3,Finance,Finance IT,PLACEHOLDER - Finance IT Manager,PLACEHOLDER - Finance IT Deputy,FALSE,Core ERP system for Finance. Finance staff.
+M3 GIS,Finance,Finance IT,PLACEHOLDER - Finance IT Manager,PLACEHOLDER - Finance IT Deputy,FALSE,M3 GIS module. Finance and GIS users.
+DocBits,Finance,Finance IT,PLACEHOLDER - Finance IT Manager,PLACEHOLDER - Finance IT Deputy,FALSE,AP document processing and capture. Finance staff.
+Kyriba,Finance,Finance IT,PLACEHOLDER - Treasury Manager,PLACEHOLDER - Finance IT Manager,FALSE,Treasury management system. Treasury staff only. High financial risk — CHRO/CFO endorsement required for admin access.
+Planful,Finance,Finance IT,PLACEHOLDER - FP&A Manager,PLACEHOLDER - Finance IT Manager,FALSE,Financial planning and analysis platform. FP&A staff.
+FCS (Brazil),Finance,Finance IT,PLACEHOLDER - Brazil Finance Manager,PLACEHOLDER - Finance IT Manager,FALSE,Brazil-specific financial control system. Brazil finance staff only.
+MasterSAF (Brazil),Finance,Finance IT,PLACEHOLDER - Brazil Finance Manager,PLACEHOLDER - Finance IT Manager,FALSE,Brazil fiscal and tax compliance system. Brazil finance staff only.
+Azure Virtual Desktop – Finance,Finance,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - Finance IT Manager,FALSE,AVD pool for Finance staff.
+Azure Virtual Desktop – Contractors,Contractors,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Limited AVD pool for contractors. Scoped desktop — no persistent profile.
+Workday (HR),HR,HR / IT Admin,PLACEHOLDER - CHRO / HR Director,PLACEHOLDER - HR IT Manager,TRUE,Human Resources System of Record. HR staff (admin) and all employees (self-service). SoR for identity — all accounts must exist in Workday.
+Workday (Procurement),Procurement,Procurement / IT,PLACEHOLDER - Procurement Manager,PLACEHOLDER - Finance IT Manager,FALSE,Workday Procurement module. Procurement staff.
+ADP (US),HR,HR,PLACEHOLDER - US HR Manager,PLACEHOLDER - CHRO,FALSE,US payroll. US payroll admins only. High financial risk.
+ADP (UK),HR,HR,PLACEHOLDER - UK HR Manager,PLACEHOLDER - CHRO,FALSE,UK payroll. UK payroll admins only. High financial risk.
+ADP Celergo (APAC),HR,HR,PLACEHOLDER - APAC HR Manager,PLACEHOLDER - CHRO,FALSE,APAC payroll via ADP Celergo. APAC HR admins only.
+Base12 (Norway),HR,HR,PLACEHOLDER - Norway HR Manager,PLACEHOLDER - CHRO,FALSE,Norway-specific HR system. Norway HR staff. Norwegian employment law applies.
+Salesforce – Heli-One,Commercial,Commercial IT,PLACEHOLDER - Heli-One Commercial Director,PLACEHOLDER - Commercial IT Manager,FALSE,Salesforce CRM for Heli-One business unit. Heli-One commercial staff.
+Salesforce – Heli Services,Commercial,Commercial IT,PLACEHOLDER - Heli Services Commercial Director,PLACEHOLDER - Commercial IT Manager,FALSE,Salesforce CRM for Heli Services business unit. Separate Salesforce org from Heli-One.
+Reliant ETQ SQID,Safety & Compliance,Safety,PLACEHOLDER - Safety Manager,PLACEHOLDER - Compliance Manager,FALSE,Safety and Quality management system. Safety and compliance staff. Safety-critical access.
+Quantum Vantage Payload,Ground Operations,Ground Ops IT,PLACEHOLDER - Ground Ops Manager,PLACEHOLDER - Ground Ops IT Manager,FALSE,Payload management system for ground operations.
+Tradesphere,Supply Chain,Supply Chain IT,PLACEHOLDER - Supply Chain Manager,PLACEHOLDER - Supply Chain IT Manager,FALSE,Trade compliance platform for supply chain. Supply chain staff.
+Articulate,Technical Content,Technical Content,PLACEHOLDER - Technical Content Manager,PLACEHOLDER - L&D Manager,FALSE,eLearning authoring tool. Technical content authors and L&D staff.
+Astoria CMS,Technical Content,Technical Content,PLACEHOLDER - Technical Content Manager,PLACEHOLDER - Technical Content Deputy,FALSE,Content management system for technical documentation. Technical content authors.
+Scrut GRC,Cybersecurity,Security,PLACEHOLDER - CISO,PLACEHOLDER - Security Manager,FALSE,GRC (Governance Risk Compliance) platform. Security and compliance staff only.
+Autodesk,Design,IT / Design,PLACEHOLDER - Design Manager,PLACEHOLDER - IT Admin Manager,FALSE,CAD and design tools (Autodesk suite). Design staff. Shared admin between Design and IT.
+GitHub Enterprise,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Source control for developers and IT. Developer and IT staff.
+Azure DevOps,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,CI/CD pipelines and project management. Developer and IT staff.
+Microsoft Azure,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Azure cloud platform. Azure admins only. Highly privileged — Owner role requires CISO approval.
+Microsoft Intune,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,MDM and MAM platform. IT device management staff.
+Azure Fabric,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - Data Platform Manager,FALSE,Azure data and analytics platform. Data engineers and IT. Shared admin.
+Nerdio AVD Management,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,AVD lifecycle orchestration. AVD admins only.
+Cisco Meraki Console,IT,IT Admin / Network,PLACEHOLDER - Network Manager,PLACEHOLDER - IT Admin Manager,FALSE,Network management console. Network and IT admins. Shared admin responsibility.
+SFTP Servers,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,Secure file transfer. Authorised data transfer users. Key-based auth only.
+VMware / vSphere / vCenter / ESXi,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - IT Admin Deputy,FALSE,On-premises virtualisation platform. Virtualisation admins only.
+Azure Logic Apps,IT,IT Admin,PLACEHOLDER - IT Admin Manager,PLACEHOLDER - Integration Manager,FALSE,Integration platform. Integration developers and IT. Shared admin.
+Microsoft XDR,Cybersecurity,Security,PLACEHOLDER - CISO,PLACEHOLDER - Security Manager,FALSE,Microsoft Defender XDR threat detection. Security analysts/SOC only.
+Palo Alto Prisma Access,Cybersecurity,Security / Network,PLACEHOLDER - CISO,PLACEHOLDER - Network Manager,FALSE,SASE and remote access platform. Network and security admins. Superuser requires CISO approval.
+Palo Alto Panorama,Cybersecurity,Security / Network,PLACEHOLDER - CISO,PLACEHOLDER - Network Manager,FALSE,Firewall policy management. Firewall admins. Superuser requires CISO approval.
+Microsoft Purview,Cybersecurity,Security / Compliance,PLACEHOLDER - CISO,PLACEHOLDER - Compliance Manager,FALSE,Data governance and compliance. Security and compliance staff.
+Microsoft Sentinel,Cybersecurity,Security,PLACEHOLDER - CISO,PLACEHOLDER - Security Manager,FALSE,SIEM and SOAR platform. SOC analysts and security engineers. Highly sensitive — all roles require CISO approval.

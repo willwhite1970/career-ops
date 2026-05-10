@@ -1,0 +1,150 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "03 – Task Completed → Immutable Audit Log Writer",
+  "_description": "Triggered when a ChecklistItem Status changes to Completed, Failed, or Skipped. Writes an immutable entry to ImmutableAuditLog, updates parent request Progress_Pct, alerts IT Manager on failures, and triggers Flow 05 (completion report) when Progress_Pct = 100.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint connection reference.",
+    "3. This flow requires trigger conditions: Status changes to Completed, Failed, or Skipped.",
+    "   In Power Automate, use 'When an item is modified' trigger with a filter condition on Status field.",
+    "4. The service principal must have Add-only on ImmutableAuditLog."
+  ],
+  "triggers": {
+    "When_ChecklistItem_modified": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/onupdateditems"
+      }
+    }
+  },
+  "actions": {
+    "Check_status_is_terminal": {
+      "type": "Condition",
+      "expression": {
+        "or": [
+          { "equals": ["@triggerBody()?['Status']", "Completed"] },
+          { "equals": ["@triggerBody()?['Status']", "Failed"] },
+          { "equals": ["@triggerBody()?['Status']", "Skipped"] }
+        ]
+      }
+    },
+    "Write_AuditLog_entry": {
+      "type": "ApiConnection",
+      "runAfter": { "Check_status_is_terminal": ["Succeeded"] },
+      "_runWhen": "Check_status_is_terminal = true",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "post",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+        "body": {
+          "Title": "@concat('LOG-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['Request_ID'], '-', triggerBody()?['ID'])",
+          "Log_Timestamp": "@utcNow()",
+          "Request_ID": "@triggerBody()?['Request_ID']",
+          "Request_Type": "@triggerBody()?['Request_Type']",
+          "Employee_Name": "@triggerBody()?['Employee_Name']",
+          "Task_Name": "@triggerBody()?['Title']",
+          "Category": "@triggerBody()?['Category']",
+          "System_Name": "@triggerBody()?['System_Name']",
+          "Action": "@concat('Task ', triggerBody()?['Status'], ' – ', triggerBody()?['Title'])",
+          "Result": "@if(equals(triggerBody()?['Status'], 'Completed'), triggerBody()?['Result'], if(equals(triggerBody()?['Status'], 'Failed'), 'Failure', 'Skipped'))",
+          "Performed_By": "@if(empty(triggerBody()?['Completed_By']?['Email']), 'Unknown', triggerBody()?['Completed_By']?['Email'])",
+          "Approver": "@if(empty(triggerBody()?['Manager_Approver']?['Email']), 'N/A', triggerBody()?['Manager_Approver']?['Email'])",
+          "App_Owner_Approver": "@if(empty(triggerBody()?['App_Owner_Approver']?['Email']), 'N/A', triggerBody()?['App_Owner_Approver']?['Email'])",
+          "Approval_Decision": "@if(equals(triggerBody()?['Approval_Status'], 'Not_Required'), 'Not_Required', if(equals(triggerBody()?['Approval_Status'], 'Approved'), 'Approved', 'Not_Required'))",
+          "Failure_Detail": "@triggerBody()?['Failure_Reason']"
+        }
+      }
+    },
+    "Get_all_items_for_request": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items",
+        "queries": {
+          "$filter": "Request_ID eq '@{triggerBody()?['Request_ID']}'",
+          "$top": 1000
+        }
+      },
+      "runAfter": { "Write_AuditLog_entry": ["Succeeded"] }
+    },
+    "Calculate_progress": {
+      "type": "Compose",
+      "inputs": {
+        "total": "@length(body('Get_all_items_for_request')?['value'])",
+        "completed": "@length(filter(body('Get_all_items_for_request')?['value'], item => or(equals(item?['Status'], 'Completed'), equals(item?['Status'], 'Skipped'), equals(item?['Status'], 'N/A'))))",
+        "failed": "@length(filter(body('Get_all_items_for_request')?['value'], item => equals(item?['Status'], 'Failed')))"
+      },
+      "runAfter": { "Get_all_items_for_request": ["Succeeded"] }
+    },
+    "Calculate_pct": {
+      "type": "Compose",
+      "inputs": "@mul(div(float(outputs('Calculate_progress')?['completed']), float(max(outputs('Calculate_progress')?['total'], 1))), 100)",
+      "runAfter": { "Calculate_progress": ["Succeeded"] }
+    },
+    "Update_request_progress": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "patch",
+        "path": "@concat('/datasets/', encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL'))), '/tables/', encodeURIComponent(encodeURIComponent(concat(triggerBody()?['Request_Type'], 'ingRequests'))), '/items/', triggerBody()?['Request_ID'])",
+        "body": {
+          "Progress_Pct": "@outputs('Calculate_pct')",
+          "Status": "@if(greaterOrEquals(outputs('Calculate_pct'), 100), if(greater(outputs('Calculate_progress')?['failed'], 0), 'Completed with Failures', 'Completed'), 'In Progress')"
+        }
+      },
+      "runAfter": { "Calculate_pct": ["Succeeded"] }
+    },
+    "Alert_on_failure": {
+      "type": "Condition",
+      "expression": { "equals": ["@triggerBody()?['Status']", "Failed"] },
+      "actions": {
+        "Send_failure_alert": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+            "method": "post",
+            "path": "/v2/Mail",
+            "body": {
+              "To": "@parameters('IT_MANAGER_EMAIL')",
+              "Subject": "[Alert] Task Failed: @{triggerBody()?['Title']} – @{triggerBody()?['Request_ID']}",
+              "Body": "<h2>Checklist Task Failure</h2><p><b>Request:</b> @{triggerBody()?['Request_ID']}<br/><b>Task:</b> @{triggerBody()?['Title']}<br/><b>System:</b> @{triggerBody()?['System_Name']}<br/><b>Reason:</b> @{triggerBody()?['Failure_Reason']}</p><p>Please review and resolve in SharePoint.</p>",
+              "IsHtml": true,
+              "Importance": "High"
+            }
+          }
+        }
+      },
+      "runAfter": { "Update_request_progress": ["Succeeded"] }
+    },
+    "Trigger_completion_if_100pct": {
+      "type": "Condition",
+      "expression": { "greaterOrEquals": ["@outputs('Calculate_pct')", 100] },
+      "actions": {
+        "HTTP_trigger_flow05": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('FLOW05_TRIGGER_URL')",
+            "body": {
+              "requestId": "@triggerBody()?['Request_ID']",
+              "requestType": "@triggerBody()?['Request_Type']",
+              "totalItems": "@outputs('Calculate_progress')?['total']",
+              "completedItems": "@outputs('Calculate_progress')?['completed']",
+              "failedItems": "@outputs('Calculate_progress')?['failed']"
+            }
+          }
+        }
+      },
+      "runAfter": { "Alert_on_failure": ["Succeeded", "Skipped"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_MANAGER_EMAIL":    { "type": "string", "defaultValue": "it-manager@contoso.com" },
+    "FLOW05_TRIGGER_URL":  { "type": "string", "defaultValue": "https://prod-XX.westeurope.logic.azure.com/workflows/FLOW05_ID/triggers/manual/paths/invoke?..." },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

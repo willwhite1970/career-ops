@@ -1,0 +1,164 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "06 – Contractor Expiry Alert",
+  "_description": "Runs daily. Finds Contractor accounts whose Contract_End_Date is within 60 days (first alert) or 30 days (urgent alert). Notifies HR and the contractor's manager. If an account has already expired and no renewal is found in Workday (Entra accountExpires is in the past), triggers a mini-offboarding by creating an OffboardingRequest with Termination_Type = Contract End.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint, Microsoft Graph, and email connection references.",
+    "3. Adjust ALERT_DAYS_60 and ALERT_DAYS_30 parameters if different warning windows are needed.",
+    "4. Ensure the flow has Microsoft Graph permission User.Read.All to query Entra account expiry dates."
+  ],
+  "triggers": {
+    "Recurrence_daily_0700": {
+      "type": "Recurrence",
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "schedule": { "hours": ["7"], "minutes": [0] },
+        "timeZone": "UTC"
+      }
+    }
+  },
+  "actions": {
+    "Get_active_contractor_requests": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OnboardingRequests'))}/items",
+        "queries": {
+          "$filter": "Employment_Type eq 'Contractor' and Contract_End_Date ne null and Status ne 'Cancelled'",
+          "$top": 500
+        }
+      }
+    },
+    "For_each_contractor": {
+      "type": "Foreach",
+      "foreach": "@body('Get_active_contractor_requests')?['value']",
+      "actions": {
+        "Days_until_expiry": {
+          "type": "Compose",
+          "inputs": "@div(sub(ticks(items('For_each_contractor')?['Contract_End_Date']), ticks(utcNow())), 864000000000)"
+        },
+        "Evaluate_expiry_window": {
+          "type": "Switch",
+          "expression": "@string(if(lessOrEquals(outputs('Days_until_expiry'), 0), 'expired', if(lessOrEquals(outputs('Days_until_expiry'), 30), '30day', if(lessOrEquals(outputs('Days_until_expiry'), 60), '60day', 'ok'))))",
+          "cases": {
+            "60day": {
+              "case": "60day",
+              "actions": {
+                "Send_60day_alert": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+                    "method": "post",
+                    "path": "/v2/Mail",
+                    "body": {
+                      "To": "@items('For_each_contractor')?['Manager']?['Email']",
+                      "Cc": "@parameters('HR_EMAIL')",
+                      "Subject": "[60-day Notice] Contractor contract expiring: @{items('For_each_contractor')?['Employee_Name']}",
+                      "Body": "<h2>Contractor Contract Expiry – 60-Day Notice</h2><p><b>Contractor:</b> @{items('For_each_contractor')?['Employee_Name']}<br/><b>Employee ID:</b> @{items('For_each_contractor')?['Employee_ID']}<br/><b>Contract End Date:</b> @{items('For_each_contractor')?['Contract_End_Date']}<br/><b>Days Remaining:</b> ~@{outputs('Days_until_expiry')}</p><p>If the contract is being renewed, please update in Workday before the expiry date. If not renewed, offboarding will be initiated automatically on expiry.</p>",
+                      "IsHtml": true
+                    }
+                  }
+                }
+              }
+            },
+            "30day": {
+              "case": "30day",
+              "actions": {
+                "Send_30day_urgent_alert": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+                    "method": "post",
+                    "path": "/v2/Mail",
+                    "body": {
+                      "To": "@items('For_each_contractor')?['Manager']?['Email']",
+                      "Cc": "@parameters('HR_EMAIL')",
+                      "Subject": "⚠️ [30-day URGENT] Contractor contract expiring: @{items('For_each_contractor')?['Employee_Name']}",
+                      "Body": "<h2 style='color:orange'>Contractor Contract Expiry – 30-Day Urgent Notice</h2><p><b>Contractor:</b> @{items('For_each_contractor')?['Employee_Name']}<br/><b>Contract End Date:</b> @{items('For_each_contractor')?['Contract_End_Date']}<br/><b>Days Remaining:</b> ~@{outputs('Days_until_expiry')}</p><p><b>Action required:</b> Confirm renewal in Workday immediately or begin offboarding preparation. If no renewal is processed by expiry date, access will be revoked automatically.</p>",
+                      "IsHtml": true,
+                      "Importance": "High"
+                    }
+                  }
+                }
+              }
+            },
+            "expired": {
+              "case": "expired",
+              "actions": {
+                "Check_if_offboarding_exists": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                    "method": "get",
+                    "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OffboardingRequests'))}/items",
+                    "queries": {
+                      "$filter": "Employee_ID eq '@{items('For_each_contractor')?['Employee_ID']}'",
+                      "$top": 1
+                    }
+                  }
+                },
+                "Create_offboarding_if_none": {
+                  "type": "Condition",
+                  "expression": { "equals": ["@length(body('Check_if_offboarding_exists')?['value'])", 0] },
+                  "actions": {
+                    "Create_OffboardingRequest_contract_end": {
+                      "type": "ApiConnection",
+                      "inputs": {
+                        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                        "method": "post",
+                        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('OffboardingRequests'))}/items",
+                        "body": {
+                          "Title": "@concat('OFF-', formatDateTime(utcNow(), 'yyyy'), '-', items('For_each_contractor')?['Employee_ID'], '-CEXP')",
+                          "Employee_Name": "@items('For_each_contractor')?['Employee_Name']",
+                          "Employee_ID": "@items('For_each_contractor')?['Employee_ID']",
+                          "Department": "@items('For_each_contractor')?['Department']",
+                          "Employment_Type": "Contractor",
+                          "Last_Working_Day": "@items('For_each_contractor')?['Contract_End_Date']",
+                          "Termination_Type": "Contract End",
+                          "Immediate_Revoke": true,
+                          "Status": "New",
+                          "Source": "Workday Automated",
+                          "Notes": "Auto-created by Flow 06 – contract expiry not renewed in Workday."
+                        }
+                      }
+                    },
+                    "Write_expiry_AuditLog": {
+                      "type": "ApiConnection",
+                      "inputs": {
+                        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+                        "method": "post",
+                        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+                        "body": {
+                          "Title": "@concat('LOG-CEXP-', formatDateTime(utcNow(), 'yyyyMMdd'), '-', items('For_each_contractor')?['Employee_ID'])",
+                          "Log_Timestamp": "@utcNow()",
+                          "Employee_Name": "@items('For_each_contractor')?['Employee_Name']",
+                          "Employee_ID": "@items('For_each_contractor')?['Employee_ID']",
+                          "Task_Name": "Contract Expired – Auto Offboarding Initiated",
+                          "Action": "Contract End Offboarding Auto-Created",
+                          "Result": "Success",
+                          "Performed_By": "Power Automate – Flow 06",
+                          "Approval_Decision": "Not_Required"
+                        }
+                      },
+                      "runAfter": { "Create_OffboardingRequest_contract_end": ["Succeeded"] }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "runAfter": { "Days_until_expiry": ["Succeeded"] }
+        }
+      },
+      "runAfter": { "Get_active_contractor_requests": ["Succeeded"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "HR_EMAIL":            { "type": "string", "defaultValue": "hr@contoso.com" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}

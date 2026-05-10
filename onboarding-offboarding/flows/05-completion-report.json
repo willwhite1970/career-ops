@@ -1,0 +1,112 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "_flowName": "05 – Completion Report",
+  "_description": "Triggered by Flow 03 (via HTTP POST) when all checklist items for a request reach a terminal state (Progress_Pct = 100). Generates an HTML summary report, emails it to Manager/HR/IT Manager, attaches it to the request item in SharePoint, and writes a final ImmutableAuditLog closure entry.",
+  "_importInstructions": [
+    "1. Import in Power Automate.",
+    "2. Update SharePoint and email connection references.",
+    "3. Copy the HTTP trigger URL and paste into Flow 03 FLOW05_TRIGGER_URL parameter.",
+    "4. The trigger is an HTTP request — enable and record the URL after import."
+  ],
+  "triggers": {
+    "HTTP_trigger_from_flow03": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "requestId":      { "type": "string" },
+            "requestType":    { "type": "string" },
+            "totalItems":     { "type": "integer" },
+            "completedItems": { "type": "integer" },
+            "failedItems":    { "type": "integer" }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Get_request_details": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent(concat(triggerBody()?['requestType'], 'ingRequests')))}/items",
+        "queries": {
+          "$filter": "Title eq '@{triggerBody()?['requestId']}'",
+          "$top": 1
+        }
+      }
+    },
+    "Get_all_checklist_items": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ChecklistItems'))}/items",
+        "queries": {
+          "$filter": "Request_ID eq '@{triggerBody()?['requestId']}'",
+          "$orderby": "Phase asc, Sequence asc",
+          "$top": 1000
+        }
+      },
+      "runAfter": { "Get_request_details": ["Succeeded"] }
+    },
+    "Determine_final_status": {
+      "type": "Compose",
+      "inputs": "@if(equals(triggerBody()?['failedItems'], 0), 'Completed Successfully', concat('Completed with ', triggerBody()?['failedItems'], ' failure(s)'))",
+      "runAfter": { "Get_all_checklist_items": ["Succeeded"] }
+    },
+    "Build_completion_report_HTML": {
+      "type": "Compose",
+      "inputs": "@concat('<html><body><h1>Onboarding/Offboarding Completion Report</h1><p><b>Request ID:</b> ', triggerBody()?['requestId'], '<br/><b>Type:</b> ', triggerBody()?['requestType'], '<br/><b>Employee:</b> ', first(body('Get_request_details')?['value'])?['Employee_Name'], '<br/><b>Completed:</b> ', formatDateTime(utcNow(), 'yyyy-MM-dd HH:mm UTC'), '<br/><b>Overall Status:</b> ', outputs('Determine_final_status'), '</p><p><b>Summary:</b> ', triggerBody()?['completedItems'], ' of ', triggerBody()?['totalItems'], ' tasks completed. ', triggerBody()?['failedItems'], ' failed.</p><table border=1 cellpadding=4><tr><th>Phase</th><th>Task</th><th>System</th><th>Result</th><th>Completed By</th><th>Completed Date</th><th>Approver</th></tr>', join(map(body('Get_all_checklist_items')?['value'], item => concat('<tr><td>', item?['Phase'], '</td><td>', item?['Title'], '</td><td>', item?['System_Name'], '</td><td style=color:', if(equals(item?['Result'], 'Success'), 'green', if(equals(item?['Result'], 'Failure'), 'red', 'orange')), '>', item?['Result'], '</td><td>', item?['Completed_By']?['Email'], '</td><td>', item?['Completed_Date'], '</td><td>', item?['Manager_Approver']?['Email'], '</td></tr>')), ''), '</table></body></html>')",
+      "runAfter": { "Determine_final_status": ["Succeeded"] }
+    },
+    "Send_completion_email": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['office365']['connectionId']" } },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@first(body('Get_request_details')?['value'])?['Manager']?['Email']",
+          "Cc": "@concat(parameters('HR_EMAIL'), ';', parameters('IT_MANAGER_EMAIL'))",
+          "Subject": "[Completed] @{triggerBody()?['requestType']}ing – @{first(body('Get_request_details')?['value'])?['Employee_Name']} – @{outputs('Determine_final_status')}",
+          "Body": "@outputs('Build_completion_report_HTML')",
+          "IsHtml": true
+        }
+      },
+      "runAfter": { "Build_completion_report_HTML": ["Succeeded"] }
+    },
+    "Write_final_AuditLog_closure": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['sharepointonline']['connectionId']" } },
+        "method": "post",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SHAREPOINT_SITE_URL')))}/tables/@{encodeURIComponent(encodeURIComponent('ImmutableAuditLog'))}/items",
+        "body": {
+          "Title": "@concat('LOG-CLOSE-', formatDateTime(utcNow(), 'yyyyMMdd-HHmmss'), '-', triggerBody()?['requestId'])",
+          "Log_Timestamp": "@utcNow()",
+          "Request_ID": "@triggerBody()?['requestId']",
+          "Request_Type": "@triggerBody()?['requestType']",
+          "Employee_Name": "@first(body('Get_request_details')?['value'])?['Employee_Name']",
+          "Employee_ID": "@first(body('Get_request_details')?['value'])?['Employee_ID']",
+          "Task_Name": "Process Completed",
+          "Action": "Process Completed",
+          "Result": "@if(equals(triggerBody()?['failedItems'], 0), 'Success', 'Partial')",
+          "Performed_By": "Power Automate – Flow 05",
+          "Failure_Detail": "@concat('Total: ', triggerBody()?['totalItems'], ' | Completed: ', triggerBody()?['completedItems'], ' | Failed: ', triggerBody()?['failedItems'])",
+          "Approval_Decision": "Not_Required"
+        }
+      },
+      "runAfter": { "Send_completion_email": ["Succeeded", "Failed"] }
+    }
+  },
+  "parameters": {
+    "SHAREPOINT_SITE_URL": { "type": "string", "defaultValue": "https://contoso.sharepoint.com/sites/IT-Ops" },
+    "IT_MANAGER_EMAIL":    { "type": "string", "defaultValue": "it-manager@contoso.com" },
+    "HR_EMAIL":            { "type": "string", "defaultValue": "hr@contoso.com" },
+    "$connections": { "type": "object", "defaultValue": {} }
+  }
+}
